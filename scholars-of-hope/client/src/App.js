@@ -8,8 +8,6 @@ const COLORS = {
   purple: "#7C3AED",
 };
 
-const OWNER_PIN = "1234";
-
 const COORD_TABS = [
   { id: "dashboard", label: "Home", icon: "🏠" },
   { id: "students", label: "Scholars", icon: "🎓" },
@@ -27,20 +25,32 @@ const defaultWorkspace = {
 // ─── API HELPERS ──────────────────────────────────────────────────────────────
 const API = process.env.REACT_APP_API_URL || "";
 
+function getToken() {
+  return localStorage.getItem("soh_token");
+}
+
+function authHeaders() {
+  const token = getToken();
+  return {
+    "Content-Type": "application/json",
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+}
+
 async function apiGet(path) {
-  const r = await fetch(`${API}${path}`);
+  const r = await fetch(`${API}${path}`, { headers: authHeaders() });
   return r.json();
 }
 async function apiPost(path, body) {
-  const r = await fetch(`${API}${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const r = await fetch(`${API}${path}`, { method: "POST", headers: authHeaders(), body: JSON.stringify(body) });
   return r.json();
 }
 async function apiPut(path, body) {
-  const r = await fetch(`${API}${path}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const r = await fetch(`${API}${path}`, { method: "PUT", headers: authHeaders(), body: JSON.stringify(body) });
   return r.json();
 }
 async function apiDelete(path) {
-  const r = await fetch(`${API}${path}`, { method: "DELETE" });
+  const r = await fetch(`${API}${path}`, { method: "DELETE", headers: authHeaders() });
   return r.json();
 }
 
@@ -128,16 +138,41 @@ function LoginScreen({ coordinators, onOwnerLogin, onCoordLogin }) {
   const [pin, setPin] = useState("");
   const [selected, setSelected] = useState("owner");
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
 
-  const handleLogin = () => {
+  const handleLogin = async () => {
     setError("");
-    if (selected === "owner") {
-      if (pin === OWNER_PIN) { onOwnerLogin(); setPin(""); }
-      else setError("Wrong PIN. Try again.");
-    } else {
-      const coord = coordinators.find(c => c._id === selected);
-      if (coord && pin === coord.pin) { onCoordLogin(coord); setPin(""); }
-      else setError("Wrong PIN for this coordinator.");
+    setLoading(true);
+    try {
+      if (selected === "owner") {
+        const res = await fetch(`${API}/api/auth/owner`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pin }),
+        });
+        const data = await res.json();
+        if (!res.ok) { setError("Wrong PIN. Try again."); return; }
+        localStorage.setItem("soh_token", data.token);
+        localStorage.setItem("soh_role", "owner");
+        onOwnerLogin();
+      } else {
+        const res = await fetch(`${API}/api/auth/coordinator`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ coordId: selected, pin }),
+        });
+        const data = await res.json();
+        if (!res.ok) { setError("Wrong PIN for this coordinator."); return; }
+        localStorage.setItem("soh_token", data.token);
+        localStorage.setItem("soh_role", "coord");
+        localStorage.setItem("soh_coord", JSON.stringify(data.coord));
+        onCoordLogin(data.coord);
+      }
+      setPin("");
+    } catch (e) {
+      setError("Connection error. Please try again.");
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -164,8 +199,8 @@ function LoginScreen({ coordinators, onOwnerLogin, onCoordLogin }) {
             style={{ width: "100%", borderRadius: 10, border: `1.5px solid ${error ? "#C0392B" : "#D1D5DB"}`, padding: "10px 12px", fontSize: 18, letterSpacing: 6, textAlign: "center", boxSizing: "border-box" }} />
         </div>
         {error && <div style={{ color: COLORS.red, fontSize: 13, marginBottom: 8, textAlign: "center" }}>{error}</div>}
-        <button onClick={handleLogin} style={{ width: "100%", background: `linear-gradient(135deg,${COLORS.deepBlue},${COLORS.lightBlue})`, color: COLORS.white, border: "none", borderRadius: 12, padding: "13px", fontSize: 16, fontWeight: 800, cursor: "pointer", marginTop: 8 }}>
-          Login →
+        <button onClick={handleLogin} disabled={loading} style={{ width: "100%", background: `linear-gradient(135deg,${COLORS.deepBlue},${COLORS.lightBlue})`, color: COLORS.white, border: "none", borderRadius: 12, padding: "13px", fontSize: 16, fontWeight: 800, cursor: loading ? "not-allowed" : "pointer", opacity: loading ? 0.7 : 1, marginTop: 8 }}>
+          {loading ? "Logging in..." : "Login →"}
         </button>
         <div style={{ marginTop: 16, padding: "12px", background: COLORS.lightGray, borderRadius: 10, fontSize: 12, color: COLORS.gray, textAlign: "center" }}>
           Owner default PIN: <strong>1234</strong>
@@ -568,7 +603,7 @@ function Activity({ data, setData }) {
         </div>
       </Modal>
       <Modal open={fuModal} onClose={() => setFuModal(false)} title="Add Follow-up">
-        <Input label="Scholar Name" value={ff.scholar} onChange={v => setFf(f => ({ ...f, scholar: v }))} required placeholder="e.g. Maria Santos" />
+        <Input label="Scholar Name" value={ff.scholar} onChange={v => setFf(f => ({ ...f, scholar: v }))} placeholder="e.g. Maria Santos" />
         <Input label="Date" type="date" value={ff.date} onChange={v => setFf(f => ({ ...f, date: v }))} />
         <Select label="Status" value={ff.status} onChange={v => setFf(f => ({ ...f, status: v }))}
           options={[{ value: "Good", label: "✅ Doing Good" }, { value: "Needs Help", label: "🆘 Needs Help" }, { value: "Graduated", label: "🎓 Graduated" }]} />
@@ -696,7 +731,6 @@ function CoordWorkspace({ coord, workspace, setWorkspace, onBack, isOwnerViewing
   const updateWs = useCallback((updater) => {
     setWorkspace(prev => {
       const next = updater(prev);
-      // Debounced auto-save to MongoDB
       if (saveTimer) clearTimeout(saveTimer);
       const t = setTimeout(async () => {
         setSaving(true);
@@ -754,27 +788,57 @@ export default function App() {
   const [viewingCoord, setViewingCoord] = useState(null);
   const [loading, setLoading] = useState(true);
 
-  // Load all coordinators and their workspaces on mount
+  // On mount: verify saved token first, then load coordinators
   useEffect(() => {
-    async function load() {
+    async function init() {
       try {
+        // ── Step 1: Restore session from token ──
+        const token = localStorage.getItem("soh_token");
+        if (token) {
+          const verifyRes = await fetch(`${API}/api/auth/verify`, {
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          if (verifyRes.ok) {
+            const verifyData = await verifyRes.json();
+            setSession(verifyData.role === "coord"
+              ? { role: "coord", coord: verifyData.coord }
+              : { role: "owner" }
+            );
+          } else {
+            // Token expired or invalid — clear it
+            localStorage.removeItem("soh_token");
+            localStorage.removeItem("soh_role");
+            localStorage.removeItem("soh_coord");
+          }
+        }
+
+        // ── Step 2: Load coordinators (always needed for login screen) ──
         const coords = await apiGet("/api/coordinators");
-        setCoordinators(coords);
-        // Load all workspaces
+        setCoordinators(Array.isArray(coords) ? coords : []);
+
+        // ── Step 3: Load workspaces ──
         const wss = {};
-        await Promise.all(coords.map(async c => {
+        await Promise.all((Array.isArray(coords) ? coords : []).map(async c => {
           const ws = await apiGet(`/api/workspace/${c._id}`);
           wss[c._id] = ws;
         }));
         setWorkspaces(wss);
       } catch (e) {
-        console.error("Load error:", e);
+        console.error("Init error:", e);
       } finally {
         setLoading(false);
       }
     }
-    load();
+    init();
   }, []);
+
+  const handleLogout = () => {
+    localStorage.removeItem("soh_token");
+    localStorage.removeItem("soh_role");
+    localStorage.removeItem("soh_coord");
+    setSession(null);
+    setViewingCoord(null);
+  };
 
   const setWorkspace = (coordId) => (updater) => {
     setWorkspaces(prev => {
@@ -796,12 +860,18 @@ export default function App() {
   }
 
   if (session?.role === "owner") {
-    return <OwnerPage coordinators={coordinators} setCoordinators={setCoordinators} workspaces={workspaces} onViewCoord={c => setViewingCoord(c)} onLogout={() => setSession(null)} />;
+    return <OwnerPage coordinators={coordinators} setCoordinators={setCoordinators} workspaces={workspaces} onViewCoord={c => setViewingCoord(c)} onLogout={handleLogout} />;
   }
 
   if (session?.role === "coord") {
-    return <CoordWorkspace coord={session.coord} workspace={workspaces[session.coord._id] || defaultWorkspace} setWorkspace={setWorkspace(session.coord._id)} onBack={() => setSession(null)} isOwnerViewing={false} />;
+    return <CoordWorkspace coord={session.coord} workspace={workspaces[session.coord._id] || defaultWorkspace} setWorkspace={setWorkspace(session.coord._id)} onBack={handleLogout} isOwnerViewing={false} />;
   }
 
-  return <LoginScreen coordinators={coordinators} onOwnerLogin={() => setSession({ role: "owner" })} onCoordLogin={coord => setSession({ role: "coord", coord })} />;
+  return (
+    <LoginScreen
+      coordinators={coordinators}
+      onOwnerLogin={() => setSession({ role: "owner" })}
+      onCoordLogin={coord => setSession({ role: "coord", coord })}
+    />
+  );
 }
